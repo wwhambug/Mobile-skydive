@@ -26,7 +26,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+
+private const val DEFAULT_MODEL_URL = "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task?download=true"
+private const val DEFAULT_MODEL_FILENAME = "skydive_model.task"
 
 private data class ChatMessage(
     val id: Long,
@@ -74,13 +79,117 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
     val listState = rememberLazyListState()
 
     var modelPath by remember { mutableStateOf<String?>(null) }
-    var modelStatus by remember { mutableStateOf("No model loaded — tap 'Load .task'") }
-    var useGpu by remember { mutableStateOf(true) }
+    var modelStatus by remember { mutableStateOf("Tap 'Get Default' or 'Load .task'") }
+    var useGpu by remember { mutableStateOf(false) }
     var isLoadingModel by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var isGenerating by remember { mutableStateOf(false) }
     var liveTps by remember { mutableStateOf(0f) }
     var inputText by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
+
+    // Auto-load previously downloaded or imported default model on startup
+    LaunchedEffect(Unit) {
+        val savedModel = File(context.filesDir, DEFAULT_MODEL_FILENAME)
+        if (savedModel.exists() && savedModel.length() > 10_000_000L) {
+            isLoadingModel = true
+            modelStatus = "Loading saved default model..."
+            try {
+                withContext(Dispatchers.IO) {
+                    engine.loadModel(savedModel.absolutePath, useGpu = useGpu)
+                }
+                modelPath = savedModel.absolutePath
+                modelStatus = "Default Ready (${if (useGpu) "GPU" else "CPU"})"
+            } catch (e: Exception) {
+                modelStatus = "Auto-load failed: ${e.message ?: "unknown error"}"
+            } finally {
+                isLoadingModel = false
+            }
+        }
+    }
+
+    // 1-Tap Default Model Downloader (ungated Qwen2.5-0.5B-Instruct MediaPipe .task)
+    fun downloadDefaultModel() {
+        scope.launch {
+            isLoadingModel = true
+            downloadProgress = 0f
+            modelStatus = "Downloading Qwen2.5 0.5B default..."
+            val tmpFile = File(context.filesDir, "$DEFAULT_MODEL_FILENAME.tmp")
+            val destFile = File(context.filesDir, DEFAULT_MODEL_FILENAME)
+            try {
+                withContext(Dispatchers.IO) {
+                    var currentUrl = DEFAULT_MODEL_URL
+                    var conn: HttpURLConnection
+                    var redirects = 0
+                    while (true) {
+                        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = true
+                            connectTimeout = 20_000
+                            readTimeout = 30_000
+                            requestMethod = "GET"
+                        }
+                        val code = conn.responseCode
+                        if (code in 300..399 && redirects < 5) {
+                            val next = conn.getHeaderField("Location") ?: break
+                            conn.disconnect()
+                            currentUrl = next
+                            redirects++
+                        } else {
+                            break
+                        }
+                    }
+                    require(conn.responseCode in 200..299) {
+                        "HTTP ${conn.responseCode}"
+                    }
+                    val totalBytes = conn.contentLengthLong
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var downloaded = 0L
+                            var lastUiUpdate = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiUpdate > 150) {
+                                    lastUiUpdate = now
+                                    val mb = downloaded / (1024f * 1024f)
+                                    val pct = if (totalBytes > 0) downloaded.toFloat() / totalBytes else null
+                                    withContext(Dispatchers.Main) {
+                                        downloadProgress = pct
+                                        modelStatus = if (pct != null) {
+                                            String.format(Locale.US, "Downloading %.0f%% (%.0f MB)...", pct * 100f, mb)
+                                        } else {
+                                            String.format(Locale.US, "Downloading %.0f MB...", mb)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                    if (destFile.exists()) destFile.delete()
+                    check(tmpFile.renameTo(destFile)) { "Failed to save model file" }
+
+                    withContext(Dispatchers.Main) {
+                        downloadProgress = null
+                        modelStatus = "Warming up Qwen2.5 0.5B..."
+                    }
+                    engine.loadModel(destFile.absolutePath, useGpu = useGpu)
+                }
+                modelPath = destFile.absolutePath
+                modelStatus = "Qwen2.5 0.5B Ready (${if (useGpu) "GPU" else "CPU"})"
+            } catch (e: Exception) {
+                tmpFile.delete()
+                modelStatus = "Download failed: ${e.message ?: "check internet"}"
+            } finally {
+                downloadProgress = null
+                isLoadingModel = false
+            }
+        }
+    }
 
     // Copy selected .task file into app-internal storage so MediaPipe can open it by path
     val filePicker = rememberLauncherForActivityResult(
@@ -91,7 +200,7 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
             isLoadingModel = true
             modelStatus = "Importing & warming up model..."
             try {
-                val destFile = File(context.filesDir, "skydive_model.task")
+                val destFile = File(context.filesDir, DEFAULT_MODEL_FILENAME)
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(destFile).use { output ->
@@ -101,7 +210,7 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
                     engine.loadModel(destFile.absolutePath, useGpu = useGpu)
                 }
                 modelPath = destFile.absolutePath
-                modelStatus = "Ready (${if (useGpu) "GPU" else "CPU"})"
+                modelStatus = "Custom Ready (${if (useGpu) "GPU" else "CPU"})"
             } catch (e: Exception) {
                 modelStatus = "Load failed: ${e.message ?: "unknown error"}"
             } finally {
@@ -124,7 +233,7 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "MOBILE SKYDIVE",
                             color = SkyAccent,
@@ -139,7 +248,6 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
                         )
                     }
 
-                    // Live tok/s Speedometer Badge
                     val badgeColor = if (liveTps >= 50f) SkyFastGreen else SkyAccent
                     Surface(
                         color = badgeColor.copy(alpha = 0.16f),
@@ -155,16 +263,33 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
                     }
                 }
 
+                downloadProgress?.let { progress ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = SkyAccent
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
+                        onClick = { downloadDefaultModel() },
+                        enabled = !isLoadingModel && !isGenerating,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Get Default", fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
                         onClick = { filePicker.launch(arrayOf("*/*")) },
                         enabled = !isLoadingModel && !isGenerating,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text("Load .task", fontSize = 12.sp)
                     }
@@ -191,9 +316,9 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
                             }
                         },
                         enabled = !isLoadingModel && !isGenerating,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text(if (useGpu) "Backend: GPU" else "Backend: CPU", fontSize = 12.sp)
+                        Text(if (useGpu) "GPU" else "CPU", fontSize = 12.sp)
                     }
 
                     OutlinedButton(
@@ -203,7 +328,7 @@ private fun SkyDiveApp(engine: SkyDiveEngine) {
                             liveTps = 0f
                         },
                         enabled = !isGenerating,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text("Reset", fontSize = 12.sp)
                     }

@@ -1,22 +1,14 @@
 # Mobile SkyDive (Android On-Device LLM App)
 
-A lightweight Jetpack Compose Android app powered by **MediaPipe Tasks GenAI** (`com.google.mediapipe:tasks-genai:0.10.29`) with a live tokens/sec speedometer and built-in `.task` model sideloader.
+A lightweight Jetpack Compose Android app powered by **MediaPipe Tasks GenAI** (`com.google.mediapipe:tasks-genai:0.10.29`) with a **1-tap default model downloader** (ungated `Qwen2.5-0.5B-Instruct` `.task`), automatic startup loading, live tokens/sec speedometer, and custom `.task` sideloading.
 
-## Option 1: Cloud Build with GitHub Actions (No PC Required)
+## Build APK in GitHub Actions (No PC Required)
 
-1. Create a new GitHub repo (private or public) and push the **contents** of the unzipped `mobile-skydive-android/` folder to `main` (make sure `.github/workflows/build-apk.yml` is at the repo root).
-2. Open the **Actions** tab on GitHub — the **Build Mobile SkyDive APK** workflow runs automatically (or click **Run workflow**).
-3. Once green (~2 minutes), scroll to **Artifacts** and download **`mobile-skydive-debug-apk`** directly to your phone, unzip it, and tap `app-debug.apk` to install.
+1. Push the contents of `mobile-skydive-android/` to the root of your GitHub repo on `main`.
+2. Open the **Actions** tab — **Build Mobile SkyDive APK** runs automatically (~2 minutes).
+3. Download **`mobile-skydive-debug-apk`** from **Artifacts**, unzip, and install `app-debug.apk` on your Android phone.
 
-## Option 2: Build Locally in Android Studio
+## Using Mobile SkyDive
 
-1. Unzip and open `mobile-skydive-android` in Android Studio (JDK 17).
-2. Let Gradle sync finish, plug in your Android phone (Android 8.0+ / API 26+), and click **Run**.
-
-## Loading a 50+ tok/s Model
-
-Download a 4-bit MediaPipe `.task` bundle onto your phone's `Downloads` folder:
-- **Gemma 3 270M IT (INT4 / QAT)** (~240–300 MB, tuned for ultra-fast mobile speed)
-- **Gemma 3 1B IT (INT4)** (~550–700 MB, higher quality on flagship phones)
-
-Inside **Mobile SkyDive**, tap **Load .task**, pick the file, and toggle **Backend: GPU / CPU** to see which hits the highest tok/s on your chip.
+- On first launch, tap **Get Default** to download the built-in ultra-light `Qwen2.5-0.5B-Instruct` `.task` model directly into the app (saved offline for every launch after).
+- Or tap **Load .task** anytime to sideload another `.task` model (like Gemma 3 270M IT) from your Downloads folder.
